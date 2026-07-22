@@ -1,0 +1,359 @@
+// 《晋阳劫：三残档》状态机与交互
+// 文案遵循 01_策划文档/13_UI文案与界面状态.md
+// 结局判定遵循 01_策划文档/16_剧情节点与跳转规格.md
+(function () {
+  "use strict";
+
+  const story = window.JINYANG_STORY;
+  const app = document.getElementById("app");
+
+  const roleLabels = { common: "公共", zhao: "赵怀忠线", qian: "钱百万线", sun: "孙离线" };
+
+  // P0 图片资产：01_策划文档/18_图片资产接入位置说明.md
+  const IMG = {
+    bgStart: "assets/images/bg_start_jinyang_ruins.png",
+    artifact: "assets/images/artifact_three_remnants.png",
+    placeholder: "assets/images/placeholder_video_missing.png",
+    roles: {
+      zhao: "assets/images/role_zhao_huaizhong.png",
+      qian: "assets/images/role_qian_baiwan.png",
+      sun: "assets/images/role_sun_li.png"
+    }
+  };
+
+  // 节点舞台背景：序章用遗址图、人物选择用遗物图、角色开场/结局用对应角色图
+  function stageBackgroundFor(node) {
+    if (node.type === "prologue") return IMG.bgStart;
+    if (node.type === "roleSelect") return IMG.artifact;
+    if (node.type === "intro" || node.type === "ending") return IMG.roles[node.role] || "";
+    return "";
+  }
+
+  // 存档结构：currentNodeId / selectedRole / paths{role:[key]} / scores{role:{}} / visited[]
+  const state = {
+    currentNodeId: story.startNode,
+    selectedRole: "",
+    paths: { zhao: [], qian: [], sun: [] },
+    scores: { zhao: {}, qian: {}, sun: {} },
+    visited: []
+  };
+
+  function loadSave() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(story.storageKey) || "null");
+      if (!saved || !saved.currentNodeId || !story.nodes[saved.currentNodeId]) return false;
+      state.currentNodeId = saved.currentNodeId;
+      state.selectedRole = saved.selectedRole || "";
+      state.paths = Object.assign({ zhao: [], qian: [], sun: [] }, saved.paths || {});
+      state.scores = Object.assign({ zhao: {}, qian: {}, sun: {} }, saved.scores || {});
+      state.visited = Array.isArray(saved.visited) ? saved.visited : [];
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(story.storageKey, JSON.stringify(state));
+    } catch (_) {}
+  }
+
+  function clearSave() {
+    try {
+      localStorage.removeItem(story.storageKey);
+    } catch (_) {}
+    state.currentNodeId = story.startNode;
+    state.selectedRole = "";
+    state.paths = { zhao: [], qian: [], sun: [] };
+    state.scores = { zhao: {}, qian: {}, sun: {} };
+    state.visited = [];
+  }
+
+  // ========== 结局判定：严格遵循 16_剧情节点与跳转规格.md ==========
+  function resolveEnding(role) {
+    const scores = state.scores[role] || {};
+    const path = state.paths[role] || [];
+    const get = (k) => scores[k] || 0;
+
+    if (role === "zhao") {
+      // 1. falseRecord >= 1 → 名册失真
+      if (get("falseRecord") >= 1) return "zhao_end_false_record";
+      // 2. duty + truth >= 4 → 临水守将
+      if (get("duty") + get("truth") >= 4) return "zhao_end_guard";
+      // 3. 其余 → 断甲残生
+      return "zhao_end_survivor";
+    }
+
+    if (role === "qian") {
+      // 1. people >= 3 → 仁商民碑
+      if (get("people") >= 3) return "qian_end_benevolent";
+      // 2. conceal >= 1 且 truth == 0 → 朱批奸商
+      if (get("conceal") >= 1 && get("truth") === 0) return "qian_end_slandered";
+      // 3. survival >= 2 → 背粮迁洛
+      if (get("survival") >= 2) return "qian_end_migrant";
+      // 4. 第五幕选 A 且 truth >= 2 → 朱批奸商
+      if (path[4] === "A" && get("truth") >= 2) return "qian_end_slandered";
+      // 5. 其余 → 背粮迁洛
+      return "qian_end_migrant";
+    }
+
+    if (role === "sun") {
+      // 1. official >= 4 且 evidence == 0 → 勋籍留名
+      if (get("official") >= 4 && get("evidence") === 0) return "sun_end_merit";
+      // 2. compassion >= 3 → 无名逃亡
+      if (get("compassion") >= 3) return "sun_end_fugitive";
+      // 3. evidence >= 1 → 残档证人
+      if (get("evidence") >= 1) return "sun_end_witness";
+      // 4. 其余 → 勋籍留名
+      return "sun_end_merit";
+    }
+
+    return story.startNode;
+  }
+
+  // ========== 渲染：首页 ==========
+  function renderHome() {
+    const hasSave = loadSave();
+    app.innerHTML = `
+      <section class="screen home">
+        <div class="home-bg" aria-hidden="true" style="background-image:url('${IMG.bgStart}')"></div>
+        <div class="home-bg-overlay" aria-hidden="true"></div>
+        <div class="home-content">
+          <p class="kicker">晋阳残档 · 互动影游</p>
+          <h1 class="home-title">${story.title}</h1>
+          <p class="lead">${story.subtitle}</p>
+          <p class="lead muted">三件残物打开三条晋阳记忆。玩家不能改写大历史，只能决定人在水火、粮荒、迁民和残档之间如何留下证词。</p>
+          <div class="action-row">
+            <button class="btn btn-primary" data-action="start">开启残档</button>
+            ${hasSave ? '<button class="btn" data-action="continue">继续上次进度</button>' : ""}
+            <button class="btn btn-ghost" data-action="reset">清除进度</button>
+          </div>
+          <p class="note">影像成片未全部接入时，可先体验分支结构。</p>
+        </div>
+      </section>
+    `;
+    bind("start", () => { clearSave(); renderNode(story.startNode); });
+    if (hasSave) bind("continue", () => renderNode(state.currentNodeId));
+    bind("reset", () => { clearSave(); renderHome(); });
+  }
+
+  // ========== 渲染：剧情节点 ==========
+  function renderNode(nodeId) {
+    const node = story.nodes[nodeId];
+    if (!node) {
+      renderHome();
+      return;
+    }
+    state.currentNodeId = nodeId;
+    if (!state.visited.includes(nodeId)) state.visited.push(nodeId);
+    saveState();
+
+    const videoSrc = `videos/${encodeURI(node.video)}`;
+    const stageBg = stageBackgroundFor(node);
+    const stageBgAttr = stageBg ? ` style="background-image:url('${stageBg}')"` : "";
+    // 有专属背景图的节点（序章/人物选择/角色开场/结局）直接以背景图为视觉，不叠占位图；
+    // 其余节点（choice/result）视频缺失时显示 placeholder_video_missing.png
+    const hasDedicatedBg = !!stageBg;
+    const placeholderHiddenAttr = hasDedicatedBg ? " hidden" : "";
+    app.innerHTML = `
+      <section class="screen stage" data-role="${node.role}" data-node-type="${node.type}">
+        <div class="stage-bg" aria-hidden="true"${stageBgAttr}></div>
+        <video class="stage-video" playsinline webkit-playsinline preload="metadata" src="${videoSrc}"></video>
+        <div class="placeholder" data-placeholder style="background-image:url('${IMG.placeholder}')"${placeholderHiddenAttr}>
+          <div class="placeholder-card">
+            <p class="kicker">残档影像待接入</p>
+            <h2 class="placeholder-title">${node.title}</h2>
+            <p class="placeholder-sub">该段影像已完成策划编号，等待剪辑成片归档。</p>
+            <p class="placeholder-meta">当前节点：${node.title} / 文件：${node.video}</p>
+            <p class="placeholder-hint">可先继续测试分支；最终效果以剪辑成片接入后为准。</p>
+          </div>
+        </div>
+        <header class="topbar">
+          <div class="brand">
+            <p class="brand-title">${story.title}</p>
+            <p class="brand-sub">${roleLabels[node.role] || "晋阳残档"} · 成片${node.number}</p>
+          </div>
+          <div class="top-actions">
+            <button class="icon-btn" data-action="home" title="返回首页" aria-label="返回首页">⌂</button>
+            <button class="icon-btn" data-action="roles" title="回到人物选择" aria-label="回到人物选择">☰</button>
+          </div>
+        </header>
+        <div class="bottom-panel">
+          <p class="node-act">${node.act || node.title}</p>
+          <h2 class="node-title">${node.title}</h2>
+          <p class="node-summary">${node.summary}</p>
+          <div class="action-area" data-action-area></div>
+        </div>
+      </section>
+    `;
+
+    const video = app.querySelector("video");
+    const placeholder = app.querySelector("[data-placeholder]");
+    const actionArea = app.querySelector("[data-action-area]");
+
+    bind("home", renderHome);
+    bind("roles", () => renderNode(story.roleSelectNode));
+
+    // 有专属背景图的节点：初始隐藏失败视频层，避免黑色背景遮住专属图；
+    // 视频成功 loadeddata/canplay 后显示视频并隐藏背景图；error 时恢复背景图并隐藏视频层
+    // 无专属背景图的节点：视频加载成功后隐藏占位图；失败则保持占位图
+    if (hasDedicatedBg) {
+      const stageBgEl = app.querySelector(".stage-bg");
+      video.style.visibility = "hidden";
+      video.addEventListener("loadeddata", () => {
+        if (stageBgEl) stageBgEl.hidden = true;
+        video.style.visibility = "";
+      });
+      video.addEventListener("canplay", () => {
+        if (stageBgEl) stageBgEl.hidden = true;
+        video.style.visibility = "";
+      });
+      video.addEventListener("error", () => {
+        if (stageBgEl) stageBgEl.hidden = false;
+        video.style.visibility = "hidden";
+      });
+    } else {
+      video.addEventListener("loadeddata", () => { placeholder.hidden = true; });
+      video.addEventListener("canplay", () => { placeholder.hidden = true; });
+      video.addEventListener("error", () => { placeholder.hidden = false; });
+      video.addEventListener("ended", () => { placeholder.hidden = false; });
+    }
+
+    renderActions(node, actionArea);
+  }
+
+  function renderActions(node, actionArea) {
+    if (node.type === "roleSelect") {
+      actionArea.innerHTML = `<p class="choice-heading">${node.title}</p>` +
+        `<div class="choice-list choice-list-3">` +
+        node.options.map((opt) => `
+          <button class="choice choice-role" data-option="${opt.key}" style="background-image:url('${IMG.roles[opt.key] || ""}')">
+            <span class="choice-role-veil"></span>
+            <span class="choice-role-text">
+              <strong class="choice-label">${opt.label}</strong>
+              <span class="choice-detail">${opt.detail}</span>
+            </span>
+          </button>`).join("") +
+        `</div>`;
+      actionArea.querySelectorAll("[data-option]").forEach((btn) => {
+        btn.addEventListener("click", () => chooseRole(node, btn.dataset.option));
+      });
+      return;
+    }
+
+    if (node.type === "choice") {
+      actionArea.innerHTML = `<p class="choice-heading">你的处置</p>` +
+        `<div class="choice-list">` +
+        node.options.map((opt) => `
+          <button class="choice ${opt.key === "A" ? "choice-primary" : ""}" data-option="${opt.key}">
+            <strong class="choice-label">${opt.label}</strong>
+          </button>`).join("") +
+        `</div>` +
+        `<p class="choice-note">选择已记录，残档将继续展开。</p>`;
+      actionArea.querySelectorAll("[data-option]").forEach((btn) => {
+        btn.addEventListener("click", () => chooseOption(node, btn.dataset.option));
+      });
+      return;
+    }
+
+    if (node.resolver) {
+      actionArea.innerHTML = `<button class="btn btn-primary" data-next>查看结局</button>`;
+      actionArea.querySelector("[data-next]").addEventListener("click", () => {
+        const endingId = resolveEnding(node.resolver);
+        renderNode(endingId);
+      });
+      return;
+    }
+
+    if (node.type === "ending") {
+      const ending = story.endings[node.ending] || {};
+      actionArea.innerHTML = `
+        <div class="ending-block">
+          <p class="kicker">残档归卷</p>
+          <h2 class="ending-title">${ending.title || node.title}</h2>
+          <p class="ending-line">${ending.line || ""}</p>
+          <p class="ending-note">大历史没有改变，留下的是这个人被记录的方式。</p>
+        </div>
+        <div class="action-row">
+          <button class="btn btn-primary" data-action="roles">回到人物选择</button>
+          <button class="btn" data-action="view">查看本线选择</button>
+          <button class="btn btn-ghost" data-action="reset">重置全部进度</button>
+        </div>
+        <div class="path-log" data-path-log hidden></div>
+      `;
+      actionArea.querySelector('[data-action="roles"]').addEventListener("click", () => renderNode(story.roleSelectNode));
+      actionArea.querySelector('[data-action="view"]').addEventListener("click", () => {
+        const log = actionArea.querySelector("[data-path-log]");
+        log.hidden = !log.hidden;
+        if (!log.hidden) log.innerHTML = renderPathLog(node.role);
+      });
+      actionArea.querySelector('[data-action="reset"]').addEventListener("click", () => { clearSave(); renderHome(); });
+      return;
+    }
+
+    // intro / result / prologue：继续 + 跳过至选择
+    const hasNextChoice = node.next && story.nodes[node.next] && story.nodes[node.next].type === "choice";
+    actionArea.innerHTML = `
+      <div class="action-row">
+        <button class="btn btn-primary" data-next>继续</button>
+        ${hasNextChoice ? '<button class="btn" data-skip>跳过至选择</button>' : ""}
+        <button class="btn btn-ghost" data-roles>回到人物选择</button>
+      </div>
+    `;
+    actionArea.querySelector("[data-next]").addEventListener("click", () => renderNode(node.next));
+    if (hasNextChoice) {
+      actionArea.querySelector("[data-skip]").addEventListener("click", () => renderNode(node.next));
+    }
+    actionArea.querySelector("[data-roles]").addEventListener("click", () => renderNode(story.roleSelectNode));
+  }
+
+  function renderPathLog(role) {
+    const path = state.paths[role] || [];
+    if (!path.length) return "<p class='muted'>本线尚无选择记录。</p>";
+    const labels = [];
+    for (let i = 0; i < path.length; i += 1) {
+      const choiceNode = findChoiceNode(role, i + 1);
+      const opt = choiceNode && choiceNode.options.find((o) => o.key === path[i]);
+      labels.push(`<p class="path-item">第${i + 1}幕：${opt ? opt.label : path[i]}</p>`);
+    }
+    return labels.join("");
+  }
+
+  function findChoiceNode(role, index) {
+    const id = `${role}_m${index}_choice`;
+    return story.nodes[id];
+  }
+
+  function chooseRole(node, roleKey) {
+    state.selectedRole = roleKey;
+    state.paths[roleKey] = [];
+    state.scores[roleKey] = {};
+    saveState();
+    const opt = node.options.find((o) => o.key === roleKey);
+    renderNode(opt.target);
+  }
+
+  function chooseOption(node, optionKey) {
+    const opt = node.options.find((o) => o.key === optionKey);
+    if (!opt) return;
+    const role = node.role;
+    state.paths[role].push(optionKey);
+    if (opt.score) {
+      state.scores[role] = state.scores[role] || {};
+      for (const k in opt.score) {
+        state.scores[role][k] = (state.scores[role][k] || 0) + opt.score[k];
+      }
+    }
+    saveState();
+    renderNode(opt.target);
+  }
+
+  function bind(action, handler) {
+    const el = app.querySelector(`[data-action="${action}"]`);
+    if (el) el.addEventListener("click", handler);
+  }
+
+  // 启动：有存档则可继续，默认进首页
+  renderHome();
+})();
